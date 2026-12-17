@@ -42,7 +42,7 @@ export class SiafCorrelativoConfig {
   @Column({ name: 'minutos_reserva', type: 'int', default: 120 })
   minutosReserva: number;
 
-  /** Año de la secuencia actual (si cambia el año, el número reinicia) */
+  /** Año de la secuencia. Se cambia manualmente en Gestión de Correlativos. */
   @Column({ name: 'anio_actual', type: 'int', default: 2026 })
   anioActual: number;
 

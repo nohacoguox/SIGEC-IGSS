@@ -54,6 +54,7 @@ interface EstadoCorrelativos {
   numeroInicio: number;
   digitos: number;
   minutosReserva?: number;
+  anioActual?: number;
   correlativoSiguientePreview: string;
   ultimoUsado: { correlativo: string; numero: number | null } | string | null;
   enUso: ReservaEnUso[];
@@ -78,8 +79,9 @@ const CorrelativoManagementPage: React.FC = () => {
   const [siguienteNumero, setSiguienteNumero] = useState('1');
   const [digitos, setDigitos] = useState('0');
   const [minutosReserva, setMinutosReserva] = useState('120');
+  const [anioSerie, setAnioSerie] = useState(String(new Date().getFullYear()));
   const [loadError, setLoadError] = useState('');
-  const [baseline, setBaseline] = useState({ numeroInicio: '1', siguienteNumero: '1', digitos: '0', minutosReserva: '120' });
+  const [baseline, setBaseline] = useState({ numeroInicio: '1', siguienteNumero: '1', digitos: '0', minutosReserva: '120', anio: String(new Date().getFullYear()) });
   const [series, setSeries] = useState<SerieCorrelativo[]>([]);
   const [areasCatalogo, setAreasCatalogo] = useState<AreaCorrelativo[]>([]);
   const [serieId, setSerieId] = useState<number | null>(null);
@@ -108,6 +110,7 @@ const CorrelativoManagementPage: React.FC = () => {
     if (siguienteNumero !== baseline.siguienteNumero) return true;
     if (digitos !== baseline.digitos) return true;
     if (esSiaf && minutosReserva !== baseline.minutosReserva) return true;
+    if (esSiaf && anioSerie !== baseline.anio) return true;
     if (esSiaf && nombre !== (series.find((serie) => serie.id === serieId)?.nombre || '')) return true;
     if (esSiaf && prefijo.trim().toUpperCase() !== (series.find((serie) => serie.id === serieId)?.prefijo || '')) return true;
     if (esSiaf && prefijoPosicion !== (series.find((serie) => serie.id === serieId)?.prefijoPosicion || 'antes')) return true;
@@ -117,7 +120,7 @@ const CorrelativoManagementPage: React.FC = () => {
       if (actuales !== editadas) return true;
     }
     return false;
-  }, [estado, numeroInicio, siguienteNumero, digitos, minutosReserva, baseline, esSiaf, nombre, prefijo, prefijoPosicion, areaIds, series, serieId]);
+  }, [estado, numeroInicio, siguienteNumero, digitos, minutosReserva, anioSerie, baseline, esSiaf, nombre, prefijo, prefijoPosicion, areaIds, series, serieId]);
 
   const previewLocal = useMemo(() => {
     if (!esSiaf) {
@@ -126,8 +129,8 @@ const CorrelativoManagementPage: React.FC = () => {
       const padded = d > 0 ? String(n).padStart(d, '0') : String(n);
       return `EXP-${padded}/${anio}`;
     }
-    return vistaCorrelativo(siguienteNumero, digitos, anio, prefijo, prefijoPosicion);
-  }, [siguienteNumero, digitos, esSiaf, anio, prefijo, prefijoPosicion]);
+    return vistaCorrelativo(siguienteNumero, digitos, Number(anioSerie) || anio, prefijo, prefijoPosicion);
+  }, [siguienteNumero, digitos, esSiaf, anio, anioSerie, prefijo, prefijoPosicion]);
 
   const applyEstadoToForm = (data: EstadoCorrelativos) => {
     const next = {
@@ -135,11 +138,13 @@ const CorrelativoManagementPage: React.FC = () => {
       siguienteNumero: String(data.siguienteNumero),
       digitos: String(data.digitos),
       minutosReserva: String(data.minutosReserva ?? 120),
+      anio: String(data.anioActual ?? new Date().getFullYear()),
     };
     setNumeroInicio(next.numeroInicio);
     setSiguienteNumero(next.siguienteNumero);
     setDigitos(next.digitos);
     setMinutosReserva(next.minutosReserva);
+    setAnioSerie(next.anio);
     setBaseline(next);
   };
 
@@ -222,6 +227,7 @@ const CorrelativoManagementPage: React.FC = () => {
           siguienteNumero: Number(siguienteNumero),
           digitos: Number(digitos),
           minutosReserva: Number(minutosReserva),
+          anio: Number(anioSerie),
         });
         const lista: SerieCorrelativo[] = res.data?.series || [];
         setSeries(lista);
@@ -327,6 +333,12 @@ const CorrelativoManagementPage: React.FC = () => {
     }
   };
 
+  // Otro año es otra secuencia: vuelve al número de inicio, igual que en un cierre anual.
+  const handleCambiarAnio = (value: string) => {
+    setAnioSerie(value);
+    setSiguienteNumero(value === baseline.anio ? baseline.siguienteNumero : numeroInicio);
+  };
+
   const descartarCambios = () => {
     const serie = series.find((item) => item.id === serieId);
     if (esSiaf && serie) aplicarSerie(serie);
@@ -335,6 +347,7 @@ const CorrelativoManagementPage: React.FC = () => {
       setSiguienteNumero(baseline.siguienteNumero);
       setDigitos(baseline.digitos);
       setMinutosReserva(baseline.minutosReserva);
+      setAnioSerie(baseline.anio);
     }
   };
 
@@ -658,7 +671,19 @@ const CorrelativoManagementPage: React.FC = () => {
             </Box>
 
             <Grid container spacing={2}>
-              <Grid item xs={12} sm={6} md={esSiaf ? 3 : 4}>
+              {esSiaf && (
+                <Grid item xs={12} sm={6} md={2.4}>
+                  <TextField
+                    label="Año"
+                    type="number"
+                    fullWidth
+                    value={anioSerie}
+                    onChange={(e) => handleCambiarAnio(e.target.value)}
+                    inputProps={{ min: anio - 1, max: anio + 1 }}
+                  />
+                </Grid>
+              )}
+              <Grid item xs={12} sm={6} md={esSiaf ? 2.4 : 4}>
                 <TextField
                   label="Empezar desde"
                   type="number"
@@ -668,7 +693,7 @@ const CorrelativoManagementPage: React.FC = () => {
                   inputProps={{ min: 1 }}
                 />
               </Grid>
-              <Grid item xs={12} sm={6} md={esSiaf ? 3 : 4}>
+              <Grid item xs={12} sm={6} md={esSiaf ? 2.4 : 4}>
                 <TextField
                   label="Siguiente número"
                   type="number"
@@ -678,7 +703,7 @@ const CorrelativoManagementPage: React.FC = () => {
                   inputProps={{ min: 1 }}
                 />
               </Grid>
-              <Grid item xs={12} sm={6} md={esSiaf ? 3 : 4}>
+              <Grid item xs={12} sm={6} md={esSiaf ? 2.4 : 4}>
                 <TextField
                   label="Ceros a la izquierda"
                   type="number"
@@ -689,7 +714,7 @@ const CorrelativoManagementPage: React.FC = () => {
                 />
               </Grid>
               {esSiaf && (
-                <Grid item xs={12} sm={6} md={3}>
+                <Grid item xs={12} sm={6} md={2.4}>
                   <TextField
                     label="Minutos de reserva"
                     type="number"

@@ -26,6 +26,16 @@ export function anioActual(): number {
   return new Date().getFullYear();
 }
 
+/** Año configurado manualmente en la serie; no cambia solo con el calendario. */
+function anioDeSerie(config: SiafCorrelativoConfig): number {
+  return config.anioActual || anioActual();
+}
+
+/** Evita que liberar un número de otro año mueva el puntero de la secuencia vigente. */
+function esDelAnioDeSerie(correlativo: string, config: SiafCorrelativoConfig): boolean {
+  return correlativo.endsWith(`/${anioDeSerie(config)}`);
+}
+
 /** Normaliza resultado de manager.query (rows | [rows, count] | row) */
 function firstRow(result: any): any | null {
   if (result == null) return null;
@@ -70,12 +80,15 @@ async function expireReservations(): Promise<void> {
 
   if (expired.length === 0) return;
 
+  const configs = new Map((await configRepo.find()).map((config) => [config.id, config]));
   const minPorConfig = new Map<number, number>();
   for (const r of expired) {
     r.estado = 'liberado';
     r.liberadoEn = now;
     await reservaRepo.save(r);
     if (!r.configId) continue;
+    const configDeReserva = configs.get(r.configId);
+    if (!configDeReserva || !esDelAnioDeSerie(r.correlativo, configDeReserva)) continue;
     const actual = minPorConfig.get(r.configId);
     if (actual == null || r.numero < actual) minPorConfig.set(r.configId, r.numero);
   }
@@ -127,14 +140,9 @@ export async function reservarCorrelativo(usuarioId: number, areaId: number): Pr
       throw new Error('El correlativo de esta área ya no existe. Revise Gestión de Correlativos.');
     }
 
-    const year = anioActual();
-    if (!config.anioActual || config.anioActual !== year) {
-      config.anioActual = year;
-      config.siguienteNumero = config.numeroInicio || 1;
-      await configRepo.save(config);
-    }
+    const year = anioDeSerie(config);
 
-    // Reutilizar reserva activa del mismo usuario (año actual)
+    // Reutilizar reserva activa del mismo usuario (año de la serie)
     const existing = await reservaRepo
       .createQueryBuilder('r')
       .where('r.usuario_id = :usuarioId', { usuarioId })
@@ -164,7 +172,7 @@ export async function reservarCorrelativo(usuarioId: number, areaId: number): Pr
         : config;
       if (
         configDeReserva &&
-        existing.correlativo.endsWith(`/${year}`) &&
+        esDelAnioDeSerie(existing.correlativo, configDeReserva) &&
         existing.numero < configDeReserva.siguienteNumero
       ) {
         configDeReserva.siguienteNumero = Math.max(configDeReserva.numeroInicio, existing.numero);
@@ -414,7 +422,7 @@ export async function liberarCorrelativo(
       : await configRepo.createQueryBuilder('c').orderBy('c.id', 'ASC').getOne();
     if (!config) return true;
 
-    if (reserva.numero < config.siguienteNumero) {
+    if (esDelAnioDeSerie(reserva.correlativo, config) && reserva.numero < config.siguienteNumero) {
       config.siguienteNumero = Math.max(config.numeroInicio, reserva.numero);
       await configRepo.save(config);
     }
@@ -495,8 +503,8 @@ export async function getEstadoCorrelativos() {
     numeroInicio: config.numeroInicio,
     digitos: config.digitos,
     minutosReserva: config.minutosReserva,
-    correlativoSiguientePreview: formatCorrelativo(config.siguienteNumero, config.digitos, anioActual(), config.prefijo, config.prefijoPosicion),
-    anioActual: config.anioActual || anioActual(),
+    correlativoSiguientePreview: formatCorrelativo(config.siguienteNumero, config.digitos, anioDeSerie(config), config.prefijo, config.prefijoPosicion),
+    anioActual: anioDeSerie(config),
     ultimoUsado,
     enUso: activasValidas.map((r) => ({
       reservaId: r.id,
@@ -610,7 +618,6 @@ export async function listarSeriesCorrelativo() {
     take: 400,
     select: ['id', 'correlativo'],
   });
-  const year = anioActual();
   return {
     areas: areas.filter((area) => area.activo).map((area) => ({
       id: area.id,
@@ -630,8 +637,8 @@ export async function listarSeriesCorrelativo() {
         numeroInicio: config.numeroInicio,
         digitos: config.digitos,
         minutosReserva: config.minutosReserva,
-        anioActual: config.anioActual || year,
-        correlativoSiguientePreview: formatCorrelativo(config.siguienteNumero, config.digitos, year, config.prefijo, config.prefijoPosicion),
+        anioActual: anioDeSerie(config),
+        correlativoSiguientePreview: formatCorrelativo(config.siguienteNumero, config.digitos, anioDeSerie(config), config.prefijo, config.prefijoPosicion),
         ultimoUsado: ultimo ? { correlativo: ultimo.correlativo, numero: null } : null,
         areas: propias
           .map((link) => areas.find((area) => area.id === link.areaId))
@@ -695,6 +702,7 @@ export async function actualizarSerieCorrelativo(id: number, input: {
   siguienteNumero?: number;
   digitos?: number;
   minutosReserva?: number;
+  anio?: number;
 }) {
   const repo = AppDataSource.getRepository(SiafCorrelativoConfig);
   const config = await repo.findOne({ where: { id } });
@@ -731,6 +739,14 @@ export async function actualizarSerieCorrelativo(id: number, input: {
   }
   if (input.numeroInicio != null && input.siguienteNumero == null) {
     config.siguienteNumero = input.numeroInicio;
+  }
+  if (input.anio != null && input.anio !== config.anioActual) {
+    const hoy = anioActual();
+    if (!Number.isInteger(input.anio) || input.anio < hoy - 1 || input.anio > hoy + 1) {
+      throw new Error(`El año debe estar entre ${hoy - 1} y ${hoy + 1}.`);
+    }
+    config.anioActual = input.anio;
+    if (input.siguienteNumero == null) config.siguienteNumero = config.numeroInicio;
   }
   await repo.save(config);
   if (input.areaIds) await asignarAreas(config.id, input.areaIds);

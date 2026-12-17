@@ -107,7 +107,7 @@ correlativosRouter.put(
       const id = parseInt(req.params.id, 10);
       const body = req.body || {};
       const previa = await AppDataSource.query(
-        `SELECT nombre, prefijo, prefijo_posicion, numero_inicio, siguiente_numero, digitos, minutos_reserva FROM siaf_correlativo_config WHERE id = $1`,
+        `SELECT nombre, prefijo, prefijo_posicion, numero_inicio, siguiente_numero, digitos, minutos_reserva, anio_actual FROM siaf_correlativo_config WHERE id = $1`,
         [id]
       );
       const areasPrevias: Array<{ nombre: string }> = await AppDataSource.query(
@@ -123,9 +123,10 @@ correlativosRouter.put(
         siguienteNumero: body.siguienteNumero != null ? Number(body.siguienteNumero) : undefined,
         digitos: body.digitos != null ? Number(body.digitos) : undefined,
         minutosReserva: body.minutosReserva != null ? Number(body.minutosReserva) : undefined,
+        anio: body.anio != null ? Number(body.anio) : undefined,
       });
       const nueva = await AppDataSource.query(
-        `SELECT nombre, prefijo, prefijo_posicion, numero_inicio, siguiente_numero, digitos, minutos_reserva FROM siaf_correlativo_config WHERE id = $1`,
+        `SELECT nombre, prefijo, prefijo_posicion, numero_inicio, siguiente_numero, digitos, minutos_reserva, anio_actual FROM siaf_correlativo_config WHERE id = $1`,
         [id]
       );
       const areasNuevas: Array<{ nombre: string }> = await AppDataSource.query(
@@ -142,6 +143,7 @@ correlativosRouter.put(
         { etiqueta: 'el siguiente número', antes: previa?.[0]?.siguiente_numero, despues: nueva?.[0]?.siguiente_numero },
         { etiqueta: 'los dígitos', antes: previa?.[0]?.digitos, despues: nueva?.[0]?.digitos },
         { etiqueta: 'los minutos de reserva', antes: previa?.[0]?.minutos_reserva, despues: nueva?.[0]?.minutos_reserva },
+        { etiqueta: 'el año', antes: previa?.[0]?.anio_actual, despues: nueva?.[0]?.anio_actual },
       ]);
       if (detalleSerie) partes.push(detalleSerie);
       if (Array.isArray(body.areaIds)) {
