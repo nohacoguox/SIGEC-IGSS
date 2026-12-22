@@ -83,6 +83,7 @@ import SiafPreviewDialog from './components/SiafPreviewDialog';
 import SiafMarcasViewerDialog from './components/SiafMarcasViewerDialog';
 import SiafAdjuntoViewerDialog from './components/SiafAdjuntoViewerDialog';
 import SiafBitacoraCard from './components/SiafBitacoraCard';
+import SiafNuevoCodigoDialog, { NuevoCodigoCatalogo } from './components/SiafNuevoCodigoDialog';
 
 const SiafBook: React.FC = () => {
   const navigate = useNavigate();
@@ -91,6 +92,7 @@ const SiafBook: React.FC = () => {
   const { mode } = useThemeMode();
   const { showSuccess, showError, showWarning } = useNotification();
   const [fecha, setFecha] = useState<string>(fechaLocalHoy());
+  const [nuevoCodigo, setNuevoCodigo] = useState<{ index: number; codigo: string; origen: string } | null>(null);
   const [correlativo, setCorrelativo] = useState<string>('');
   const [reservaId, setReservaId] = useState<number | null>(null);
   const [reservandoCorrelativo, setReservandoCorrelativo] = useState(false);
@@ -109,6 +111,15 @@ const SiafBook: React.FC = () => {
     { codigo: '', descripcion: '', cantidad: 0, tipo: 'bien', catalogoOrigen: '' },
   ]);
   const [catalogoSeleccionado, setCatalogoSeleccionado] = useState<CatalogoOrigen | ''>('');
+  /** Códigos agregados desde el SIAF ("ORIGEN|código"): su descripción se puede editar en la fila. */
+  const [codigosManuales, setCodigosManuales] = useState<Set<string>>(() => new Set());
+  const marcarCodigoManual = (origen: string, codigo: string, manual?: boolean) => {
+    if (!manual || !origen || !codigo) return;
+    const clave = `${origen}|${codigo.trim()}`;
+    setCodigosManuales((prev) => (prev.has(clave) ? prev : new Set(prev).add(clave)));
+  };
+  const esCodigoManual = (origen: string, codigo: string) =>
+    !!origen && codigosManuales.has(`${origen}|${(codigo ?? '').trim()}`);
   const [codigoOpciones, setCodigoOpciones] = useState<Record<number, CatalogoSugerencia[]>>({});
   const [codigoBuscando, setCodigoBuscando] = useState<Record<number, boolean>>({});
   const codigoSearchTimers = useRef<Record<number, number>>({});
@@ -583,6 +594,7 @@ const SiafBook: React.FC = () => {
 
   const aplicarCodigoSeleccionado = (index: number, option: CatalogoSugerencia | null, inputValue?: string) => {
     if (option) {
+      marcarCodigoManual(option.origen, option.codigo, (option as any).manual);
       const desc = option.descripcion ?? '';
       if (
         !canFitItemDescription(items, index, desc, showConsistentField, consistentItem)
@@ -647,6 +659,7 @@ const SiafBook: React.FC = () => {
         params: { origen },
       });
       if (res.data?.descripcion != null) {
+        marcarCodigoManual(origen, codigo, res.data.manual);
         const desc = String(res.data.descripcion);
         if (
           !canFitItemDescription(items, index, desc, showConsistentField, consistentItem)
@@ -669,8 +682,39 @@ const SiafBook: React.FC = () => {
       const newItems = [...items];
       if (newItems[index]) newItems[index] = { ...newItems[index], descripcion: '' };
       setItems(newItems);
-      showWarning(error.response?.data?.message || `Código no encontrado en el catálogo ${origen}.`);
+      if (error.response?.status === 404) {
+        // Ofrecer agregarlo al catálogo con su descripción.
+        setNuevoCodigo({ index, codigo, origen });
+      } else {
+        showWarning(error.response?.data?.message || `No se pudo consultar el catálogo ${origen}.`);
+      }
     }
+  };
+
+  const handleNuevoCodigoAgregado = (resultado: NuevoCodigoCatalogo) => {
+    const pendiente = nuevoCodigo;
+    setNuevoCodigo(null);
+    if (!pendiente) return;
+    const { index } = pendiente;
+    marcarCodigoManual(pendiente.origen, pendiente.codigo, true);
+    const desc = String(resultado.descripcion ?? '');
+    // La fila pudo cambiar mientras el diálogo estaba abierto.
+    if ((items[index]?.codigo ?? '').trim() !== pendiente.codigo) {
+      showSuccess(`Código ${pendiente.codigo} agregado al catálogo ${pendiente.origen}.`);
+      return;
+    }
+    if (!canFitItemDescription(items, index, desc, showConsistentField, consistentItem)) {
+      showWarning(`Código agregado al catálogo, pero no cabe en el PDF. ${PDF_ITEMS_FULL_MESSAGE}`);
+      return;
+    }
+    setItems((prev) =>
+      prev.map((item, i) =>
+        i === index
+          ? { ...item, descripcion: desc, cantidad: Number(item.cantidad) > 0 ? item.cantidad : 1 }
+          : item
+      )
+    );
+    showSuccess(`Código ${pendiente.codigo} agregado al catálogo ${pendiente.origen}.`);
   };
 
   const handleCatalogoSeleccionadoChange = (catalogoOrigen: CatalogoOrigen | '') => {
@@ -1501,7 +1545,8 @@ const SiafBook: React.FC = () => {
                               onChange={(e) => handleItemChange(index, 'descripcion', e.target.value)}
                               sx={{ '& .MuiInputBase-root': { alignItems: 'flex-start' } }}
                             />
-                          ) : (item.catalogoOrigen === 'KORAX' || catalogoSeleccionado === 'KORAX') ? (
+                          ) : (item.catalogoOrigen === 'KORAX' || catalogoSeleccionado === 'KORAX' ||
+                              esCodigoManual(catalogoSeleccionado || item.catalogoOrigen || '', item.codigo)) ? (
                             <TextField
                               variant="outlined"
                               size="small"
@@ -2233,6 +2278,13 @@ const SiafBook: React.FC = () => {
         marcas={marcasViewerList}
         markers={marcasViewerMarkers}
         onClose={cerrarMarcasViewer}
+      />
+
+      <SiafNuevoCodigoDialog
+        codigo={nuevoCodigo?.codigo ?? null}
+        origen={nuevoCodigo?.origen ?? ''}
+        onClose={() => setNuevoCodigo(null)}
+        onAgregado={handleNuevoCodigoAgregado}
       />
 
       <SiafAdjuntoViewerDialog

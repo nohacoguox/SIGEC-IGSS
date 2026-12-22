@@ -1,8 +1,10 @@
 import { Request, Response, Router } from 'express';
+import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { AppDataSource } from '../../data-source';
 import { ProductoCatalogo } from '../../entity/ProductoCatalogo';
 import { ProductoCatalogoConfig } from '../../entity/ProductoCatalogoConfig';
+import { User } from '../../entity/User';
 import { verifyToken, authorizeRoles } from '../../middleware/auth';
 import { uploadMemory } from '../../middleware/upload';
 import { parseOrigen, CatalogoOrigenApi } from '../../services/catalogoOrigen';
@@ -44,6 +46,32 @@ export const catalogoProductosRouter = Router();
 // evaluaría al importar, antes de AppDataSource.initialize(), y TypeORM
 // lanzaría "Connection is not established" al arrancar.
 const getProductoCatalogoRepository = () => AppDataSource.getRepository(ProductoCatalogo);
+
+/** Marca de los códigos dados de alta a mano desde el formulario SIAF. */
+export const COLUMNA_CODIGO_MANUAL = 'Agregado desde SIAF';
+const ORIGENES_ALTA_MANUAL = ['MINFIN', 'SIBOFA', 'KORAX'] as const;
+
+/** Al reemplazar un catálogo con un archivo se conservan los códigos agregados desde el SIAF. */
+const borrarCatalogoSinAltasManuales = (repo: Repository<ProductoCatalogo>, origen: CatalogoOrigenApi) =>
+  repo
+    .createQueryBuilder()
+    .delete()
+    .where('origen = :origen', { origen })
+    .andWhere('columna_codigo IS DISTINCT FROM :manual', { manual: COLUMNA_CODIGO_MANUAL })
+    .execute();
+
+/** Si el archivo trae un código agregado desde el SIAF, la versión del archivo lo sustituye. */
+const insertarCodigosCatalogo = (
+  repo: Repository<ProductoCatalogo>,
+  filas: Partial<ProductoCatalogo>[],
+  reemplazar: boolean
+) => {
+  const qb = repo.createQueryBuilder().insert().values(filas);
+  return (reemplazar
+    ? qb.orUpdate(['descripcion', 'datos_originales', 'columna_codigo', 'columnas_descripcion'], ['origen', 'codigo'])
+    : qb.orIgnore()
+  ).execute();
+};
 
 type CatalogoTrabajo = {
   id: string;
@@ -118,10 +146,65 @@ catalogoProductosRouter.get('/codigo/:codigo', verifyToken, async (req: Request,
       codigo: producto.codigo,
       descripcion: producto.descripcion ?? '',
       origen: producto.origen,
+      manual: producto.columnaCodigo === COLUMNA_CODIGO_MANUAL,
     });
   } catch (err: any) {
     console.error('Error al buscar código en catálogo:', err);
     res.status(500).json({ message: err?.message || 'Error al consultar el catálogo.' });
+  }
+});
+
+// Alta de un código que no existe, desde el formulario SIAF (cualquier usuario autenticado).
+catalogoProductosRouter.post('/codigo', verifyToken, async (req: Request, res: Response) => {
+  try {
+    const origen = parseOrigen(req.body?.origen);
+    if (!origen || !(ORIGENES_ALTA_MANUAL as readonly string[]).includes(origen)) {
+      return res.status(400).json({ message: 'Seleccione el catálogo MINFIN, SIBOFA o KORAX.' });
+    }
+    const codigo = String(req.body?.codigo ?? '').trim();
+    const descripcion = String(req.body?.descripcion ?? '').replace(/\s+/g, ' ').trim();
+    if (!codigo) return res.status(400).json({ message: 'Escriba el código.' });
+    if (codigo.length > 100) return res.status(400).json({ message: 'El código no puede pasar de 100 caracteres.' });
+    if (!descripcion) return res.status(400).json({ message: 'Escriba la descripción del código.' });
+    if (descripcion.length > 500) return res.status(400).json({ message: 'La descripción no puede pasar de 500 caracteres.' });
+
+    const userId = Number((req as any).user?.userId);
+    const usuario = userId ? await AppDataSource.getRepository(User).findOne({ where: { id: userId } }) : null;
+    const agregadoPor = usuario ? `${usuario.nombres ?? ''} ${usuario.apellidos ?? ''}`.trim() : '';
+
+    const resultado = await getProductoCatalogoRepository()
+      .createQueryBuilder()
+      .insert()
+      .values({
+        origen,
+        codigo,
+        descripcion,
+        columnaCodigo: COLUMNA_CODIGO_MANUAL,
+        columnasDescripcion: ['Descripción'],
+        datosOriginales: {
+          Código: codigo,
+          Descripción: descripcion,
+          'Agregado por': agregadoPor || `Usuario ${userId || ''}`.trim(),
+          'Fecha de alta': new Date().toISOString(),
+        },
+      })
+      .orIgnore()
+      .returning(['id'])
+      .execute();
+    if (!resultado.identifiers?.length || !resultado.identifiers[0]) {
+      const existente = await getProductoCatalogoRepository().findOne({ where: { origen, codigo } });
+      return res.status(409).json({
+        message: `El código ${codigo} ya existe en el catálogo ${origen}.`,
+        codigo,
+        descripcion: existente?.descripcion ?? '',
+        origen,
+        manual: existente?.columnaCodigo === COLUMNA_CODIGO_MANUAL,
+      });
+    }
+    res.status(201).json({ codigo, descripcion, origen, manual: true });
+  } catch (err: any) {
+    console.error('Error al agregar código al catálogo:', err);
+    res.status(500).json({ message: err?.message || 'Error al agregar el código al catálogo.' });
   }
 });
 
@@ -142,7 +225,7 @@ catalogoProductosRouter.get('/buscar', verifyToken, async (req: Request, res: Re
     }
     const qb = getProductoCatalogoRepository()
       .createQueryBuilder('p')
-      .select(['p.codigo', 'p.descripcion', 'p.origen'])
+      .select(['p.codigo', 'p.descripcion', 'p.origen', 'p.columnaCodigo'])
       .where('p.origen = :origen', { origen })
       .orderBy('p.codigo', 'ASC')
       .take(limit);
@@ -164,6 +247,7 @@ catalogoProductosRouter.get('/buscar', verifyToken, async (req: Request, res: Re
         codigo: p.codigo,
         descripcion: p.descripcion ?? '',
         origen: p.origen,
+        manual: p.columnaCodigo === COLUMNA_CODIGO_MANUAL,
       })),
     });
   } catch (err: any) {
@@ -292,7 +376,7 @@ const importarSibofaPdf = async (
 
   await AppDataSource.transaction(async (manager) => {
     const repo = manager.getRepository(ProductoCatalogo);
-    if (reemplazar) await repo.delete({ origen: 'SIBOFA' });
+    if (reemplazar) await borrarCatalogoSinAltasManuales(repo, 'SIBOFA');
     const CHUNK = 500;
     for (let i = 0; i < nuevos.length; i += CHUNK) {
       const chunk = nuevos.slice(i, i + CHUNK).map((row) => ({
@@ -303,7 +387,7 @@ const importarSibofaPdf = async (
         columnaCodigo: SIBOFA_COLUMNAS.codigo,
         columnasDescripcion,
       }));
-      await repo.createQueryBuilder().insert().values(chunk).orIgnore().execute();
+      await insertarCodigosCatalogo(repo, chunk, reemplazar);
     }
     await manager.getRepository(ProductoCatalogoConfig).save({
       origen: 'SIBOFA',
@@ -397,7 +481,7 @@ const importarSubproductosDocx = async (
 
   await AppDataSource.transaction(async (manager) => {
     const repo = manager.getRepository(ProductoCatalogo);
-    if (reemplazar) await repo.delete({ origen: 'SUBPRODUCTOS' });
+    if (reemplazar) await borrarCatalogoSinAltasManuales(repo, 'SUBPRODUCTOS');
     const CHUNK = 500;
     for (let i = 0; i < nuevos.length; i += CHUNK) {
       const chunk = nuevos.slice(i, i + CHUNK).map((row) => ({
@@ -408,7 +492,7 @@ const importarSubproductosDocx = async (
         columnaCodigo: SUBPRODUCTO_COLUMNAS.codigo,
         columnasDescripcion,
       }));
-      await repo.createQueryBuilder().insert().values(chunk).orIgnore().execute();
+      await insertarCodigosCatalogo(repo, chunk, reemplazar);
     }
     for (const row of actualizaciones) {
       await repo.update(
@@ -471,7 +555,7 @@ const importarKoraxExcel = async (
   await AppDataSource.transaction(async (manager) => {
     const repo = manager.getRepository(ProductoCatalogo);
     const configRepo = manager.getRepository(ProductoCatalogoConfig);
-    if (reemplazar) await repo.delete({ origen: 'KORAX' });
+    if (reemplazar) await borrarCatalogoSinAltasManuales(repo, 'KORAX');
     const CHUNK = 500;
     for (let i = 0; i < nuevos.length; i += CHUNK) {
       const chunk = nuevos.slice(i, i + CHUNK).map((item) => ({
@@ -482,7 +566,7 @@ const importarKoraxExcel = async (
         columnaCodigo: KORAX_COLUMNAS.codigo,
         columnasDescripcion,
       }));
-      await repo.createQueryBuilder().insert().values(chunk).orIgnore().execute();
+      await insertarCodigosCatalogo(repo, chunk, reemplazar);
     }
     await configRepo.save({
       origen: 'KORAX',
