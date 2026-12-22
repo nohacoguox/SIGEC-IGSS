@@ -28,6 +28,7 @@ LOCALES=()
 CONSERVAR=()
 SOLO_AQUI=()
 PRIORIDAD_SERVIDOR=()
+USADOS_SERVIDOR=()
 MEZCLA=''
 FASE=previa   # previa -> codigo -> publicado -> listo
 
@@ -258,13 +259,36 @@ for f in "${SOLO_AQUI[@]}"; do
   cat "$MEZCLA/${f//\//__}.unido" >"$f"
 done
 
+# Plan B: si lo unido no compila, usar esos archivos tal como estaban en el servidor.
+usar_version_servidor() {
+  local f lista=()
+  for f in "${PRIORIDAD_SERVIDOR[@]}"; do
+    if [[ $f == "$1"/* ]]; then lista+=("$f"); fi
+  done
+  [[ ${#lista[@]} -gt 0 && -n $COPIA ]] || return 1
+  echo "No compiló con los cambios unidos. Se usa la versión del servidor de:"
+  printf '  %s\n' "${lista[@]}"
+  tar -xzf "$COPIA" -- "${lista[@]}"
+  USADOS_SERVIDOR+=("${lista[@]}")
+}
+
 paso "Compilando el backend"
 rm -rf backend/dist.nuevo frontend/build.nuevo
-(cd backend && npm install --include=dev --no-audit --no-fund && npx tsc --outDir dist.nuevo)
+(cd backend && npm install --include=dev --no-audit --no-fund)
+if ! (cd backend && npx tsc --outDir dist.nuevo); then
+  usar_version_servidor backend || morir "El backend no compiló."
+  rm -rf backend/dist.nuevo
+  (cd backend && npx tsc --outDir dist.nuevo) || morir "El backend no compiló."
+fi
 [[ -f backend/dist.nuevo/index.js ]] || morir "No se generó el backend."
 
 paso "Compilando el frontend (puede tardar varios minutos)"
-(cd frontend && npm install --include=dev --no-audit --no-fund && BUILD_PATH=build.nuevo npm run build)
+(cd frontend && npm install --include=dev --no-audit --no-fund)
+if ! (cd frontend && BUILD_PATH=build.nuevo npm run build); then
+  usar_version_servidor frontend || morir "El frontend no compiló."
+  rm -rf frontend/build.nuevo
+  (cd frontend && BUILD_PATH=build.nuevo npm run build) || morir "El frontend no compiló."
+fi
 [[ -f frontend/build.nuevo/index.html ]] || morir "No se generó el frontend."
 
 paso "Publicando y reiniciando el API"
@@ -287,7 +311,10 @@ if [[ ${#PENDIENTES[@]} -gt 0 ]]; then
   git diff --binary HEAD -- "${PENDIENTES[@]}" >"$PARCHE"
   echo "Los cambios propios del servidor siguen aplicados, pero aún no están en GitHub."
   echo "Para subirlos al repositorio, entregue este archivo: $PARCHE"
-  if [[ ${#PRIORIDAD_SERVIDOR[@]} -gt 0 ]]; then
+  if [[ ${#USADOS_SERVIDOR[@]} -gt 0 ]]; then
+    echo "AVISO: estos archivos quedaron como estaban en el servidor (lo nuevo de ellos NO se aplicó):"
+    printf '  %s\n' "${USADOS_SERVIDOR[@]}"
+  elif [[ ${#PRIORIDAD_SERVIDOR[@]} -gt 0 ]]; then
     echo "AVISO: en ${PRIORIDAD_SERVIDOR[*]} se conservó la versión del servidor donde chocaba;"
     echo "       revise que lo nuevo funcione. Detalle del choque en: $MEZCLA"
   fi
