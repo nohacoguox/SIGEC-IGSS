@@ -26,6 +26,9 @@ ANTERIOR=''
 COPIA=''
 LOCALES=()
 CONSERVAR=()
+SOLO_AQUI=()
+PRIORIDAD_SERVIDOR=()
+MEZCLA=''
 FASE=previa   # previa -> codigo -> publicado -> listo
 
 esperar_api() {
@@ -47,6 +50,10 @@ al_salir() {
     printf '\n==> Algo falló. Volviendo a la versión anterior (%s)\n' "${ANTERIOR:0:7}"
     cd "$APP_DIR" || exit 1
     git checkout -q -- backend/package-lock.json frontend/package-lock.json
+    local f
+    for f in "${LOCALES[@]}"; do
+      if git cat-file -e "HEAD:$f" 2>/dev/null; then git checkout -q HEAD -- "$f"; fi
+    done
     git reset -q --keep "$ANTERIOR" || echo "AVISO: no se pudo restaurar el código."
     if [[ -n $COPIA ]]; then
       tar -xzf "$COPIA" || echo "AVISO: restaure a mano los archivos del servidor desde $COPIA"
@@ -157,7 +164,6 @@ esta_en_github() {
 }
 if [[ ${#LOCALES[@]} -gt 0 ]]; then
   paso "Comparando con GitHub los archivos editados en el servidor"
-  SOLO_AQUI=()
   for f in "${LOCALES[@]}"; do
     if esta_en_github "$f"; then
       echo "  ya está en GitHub:       $f"
@@ -167,15 +173,52 @@ if [[ ${#LOCALES[@]} -gt 0 ]]; then
   done
   if [[ ${#SOLO_AQUI[@]} -gt 0 ]]; then
     mkdir -p "$RESPALDOS"; chmod 700 "$RESPALDOS"
+    # Unir los cambios del servidor con los de GitHub, como un merge de git, sin tocar la app.
+    # Los saltos de línea de Windows se ignoran; los archivos unidos quedan con saltos de Linux.
+    MEZCLA="$RESPALDOS/mezcla_$(date +%Y-%m-%d_%H%M%S)"
+    mkdir -p "$MEZCLA"
+    CHOQUES=()
+    for f in "${SOLO_AQUI[@]}"; do
+      d="$MEZCLA/${f//\//__}"
+      if [[ ! -f $f ]] || ! git cat-file -e "HEAD:$f" 2>/dev/null || ! git cat-file -e "$NUEVA:$f" 2>/dev/null; then
+        CHOQUES+=("$f"); continue
+      fi
+      tr -d '\r' <"$f" >"$d.servidor"
+      git show "HEAD:$f" | tr -d '\r' >"$d.base"
+      git show "$NUEVA:$f" | tr -d '\r' >"$d.github"
+      rc=0
+      git merge-file -p -L servidor -L anterior -L github "$d.servidor" "$d.base" "$d.github" >"$d.choque" || rc=$?
+      if [[ $rc -eq 0 ]]; then
+        mv "$d.choque" "$d.unido"
+      elif [[ $rc -ge 1 && $rc -le 127 ]]; then
+        # Las mismas líneas cambiaron en ambos lados: en esas líneas manda el servidor.
+        git merge-file -p --ours "$d.servidor" "$d.base" "$d.github" >"$d.unido" || true
+        PRIORIDAD_SERVIDOR+=("$f")
+      else
+        CHOQUES+=("$f")
+      fi
+    done
+    if [[ ${#CHOQUES[@]} -eq 0 ]]; then
+      echo "Los cambios del servidor y los de GitHub se pueden unir:"
+      printf '  se unirán: %s\n' "${SOLO_AQUI[@]}"
+      if [[ ${#PRIORIDAD_SERVIDOR[@]} -gt 0 ]]; then
+        echo "En estos, algunas líneas cambiaron en ambos lados; ahí se conserva la versión del SERVIDOR:"
+        printf '  %s\n' "${PRIORIDAD_SERVIDOR[@]}"
+        echo "Si con eso no compila, el despliegue vuelve atrás solo. Detalle: $MEZCLA (*.choque)"
+      fi
+    else
     DIFERENCIAS="$RESPALDOS/diferencias-servidor.txt"
     { echo "# Servidor: $ANTERIOR | GitHub: $NUEVA"
       echo "# (-) servidor, (+) GitHub"
       for f in "${SOLO_AQUI[@]}"; do git --no-pager diff --no-color -R "$NUEVA" -- "$f"; done
     } >"$DIFERENCIAS"
     git --no-pager diff --stat -R "$NUEVA" -- "${SOLO_AQUI[@]}"
-    morir "Hay cambios que solo existen en este servidor; no se tocó nada. Detalle para revisar: $DIFERENCIAS"
+    printf '  CHOCA con GitHub: %s\n' "${CHOQUES[@]}"
+    morir "Hay cambios del servidor que chocan con los de GitHub; no se tocó nada. Detalle para revisar: $DIFERENCIAS"
+    fi
+  else
+    echo "Todo ya está en GitHub: se puede actualizar sin perder esos cambios."
   fi
-  echo "Todo ya está en GitHub: se puede actualizar sin perder esos cambios."
 fi
 
 if [[ $REVISAR -eq 1 ]]; then
@@ -211,6 +254,9 @@ for f in "${LOCALES[@]}"; do
 done
 git checkout -q -- backend/package-lock.json frontend/package-lock.json
 git merge --ff-only "$NUEVA"
+for f in "${SOLO_AQUI[@]}"; do
+  cat "$MEZCLA/${f//\//__}.unido" >"$f"
+done
 
 paso "Compilando el backend"
 rm -rf backend/dist.nuevo frontend/build.nuevo
@@ -235,5 +281,16 @@ esperar_api || { pm2 logs "$PM2_APP" --lines 40 --nostream || true; morir "El AP
 FASE=listo
 
 paso "Listo: $(git log -1 --format='%h %s')"
+PENDIENTES=("${CONSERVAR[@]}" "${SOLO_AQUI[@]}")
+if [[ ${#PENDIENTES[@]} -gt 0 ]]; then
+  PARCHE="$RESPALDOS/cambios-servidor-sin-github.patch"
+  git diff --binary HEAD -- "${PENDIENTES[@]}" >"$PARCHE"
+  echo "Los cambios propios del servidor siguen aplicados, pero aún no están en GitHub."
+  echo "Para subirlos al repositorio, entregue este archivo: $PARCHE"
+  if [[ ${#PRIORIDAD_SERVIDOR[@]} -gt 0 ]]; then
+    echo "AVISO: en ${PRIORIDAD_SERVIDOR[*]} se conservó la versión del servidor donde chocaba;"
+    echo "       revise que lo nuevo funcione. Detalle del choque en: $MEZCLA"
+  fi
+fi
 echo "Respaldo de la base: $DUMP"
 echo "Abra el sistema y recargue con Ctrl+F5."

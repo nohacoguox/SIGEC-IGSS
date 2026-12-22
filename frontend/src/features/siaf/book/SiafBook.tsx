@@ -594,7 +594,13 @@ const SiafBook: React.FC = () => {
 
   const aplicarCodigoSeleccionado = (index: number, option: CatalogoSugerencia | null, inputValue?: string) => {
     if (option) {
-      marcarCodigoManual(option.origen, option.codigo, (option as any).manual);
+      // Sin depender de los campos del tipo de sugerencia (pueden variar entre versiones).
+      const sugerencia = option as unknown as { codigo?: string; manual?: boolean };
+      marcarCodigoManual(
+        catalogoSeleccionado || items[index]?.catalogoOrigen || '',
+        String(sugerencia.codigo ?? ''),
+        sugerencia.manual
+      );
       const desc = option.descripcion ?? '';
       if (
         !canFitItemDescription(items, index, desc, showConsistentField, consistentItem)
